@@ -36,21 +36,29 @@ const TOLERANCIA_PADRAO = 0.02;
 // "regra_residual" = nenhuma regra específica do motor bateu no NCM (só o
 // fallback genérico de tributação integral) — não é uma sugestão de
 // verdade, não deveria por si só acusar o XML de divergência nem ressalva.
-// Mesma lista usada no frontend (app.js:ORIGENS_BAIXA_CONFIANCA).
+// Mesma lista usada no frontend (app.js:ORIGENS_BAIXA_CONFIANCA). Essa
+// origem só aparece com status PROVAVEL_TRIBUTACAO_INTEGRAL (nunca
+// REVISAO_MANUAL), então não precisa ser checada de novo abaixo — já fica
+// de fora por não ser CANDIDATO_A_BENEFICIO/CONFIRMADO_AUTOMATICO nem
+// REVISAO_MANUAL.
 const ORIGENS_SEM_SUGESTAO_UTIL = new Set(['regra_residual']);
 
-// Essas duas origens SÃO uma sugestão concreta, com regra e fundamento
-// legal específicos (ex.: banana bate no Anexo XV, redução 100%) — só não
-// confirmada por termo de descrição (o motor fica em REVISAO_MANUAL em vez
-// de CANDIDATO_A_BENEFICIO). Não bastam pra cravar uma direção de erro
-// (BENEFICIO_NAO_APLICADO/APLICADO_INDEVIDAMENTE — isso exige confiança
-// maior), mas bastam pra não deixar o item passar como "coerente com a
-// tabela oficial" sem ressalva quando o código sugerido diverge do
-// declarado. Bug real corrigido aqui: a comparação abaixo só olhava pra
-// CANDIDATO_A_BENEFICIO/CONFIRMADO_AUTOMATICO — um item cujo motor ficou em
-// REVISAO_MANUAL (como a banana) nunca era comparado, mesmo tendo CST/
-// cClassTrib sugeridos concretos e divergentes do XML.
-const ORIGENS_SUGESTAO_NAO_CONFIRMADA = new Set(['regra_generica_sem_evidencia_suficiente', 'conflito_multiplos_candidatos']);
+// Quando o motor fica em REVISAO_MANUAL mas MESMO ASSIM sugere um CST/
+// cClassTrib concretos (ex.: banana bate no Anexo XV, redução 100%, só não
+// confirmada por termo de descrição; ou um override específico como "pão de
+// queijo" batendo no NCM de pão francês do Anexo I sem o termo confirmar) —
+// isso não é confiança suficiente pra cravar uma direção de erro
+// (BENEFICIO_NAO_APLICADO/APLICADO_INDEVIDAMENTE, reservado ao motor
+// confiante abaixo), mas é concreto o bastante pra não deixar o item passar
+// como "coerente com a tabela oficial" sem ressalva quando diverge do
+// declarado. Não precisa checar a origem: os casos de REVISAO_MANUAL
+// genuinamente sem informação (conflito entre módulos sem desempate, NCM
+// ambíguo demais pra escolher) já saem com cstSugerido/cClassTribSugerido
+// nulos — `temCodigosConcretos` (abaixo) já os exclui sozinho. Bug real
+// corrigido aqui: a comparação abaixo só olhava pra CANDIDATO_A_BENEFICIO/
+// CONFIRMADO_AUTOMATICO — um item cujo motor ficou em REVISAO_MANUAL (como a
+// banana e o pão de queijo) nunca era comparado, mesmo tendo sugestão
+// concreta e divergente do XML.
 
 function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
@@ -243,8 +251,7 @@ export function validarReformaItem(item, dataEmissaoDocumento, dataCorte = DATA_
   // Não é confiável o bastante pra cravar direção, mas é informação
   // concreta o bastante pra não deixar o item passar como "coerente com a
   // tabela" sem ressalva.
-  const motorSugestaoNaoConfirmada =
-    classificacaoMotor.status === 'REVISAO_MANUAL' && ORIGENS_SUGESTAO_NAO_CONFIRMADA.has(classificacaoMotor.origem);
+  const motorSugestaoNaoConfirmada = classificacaoMotor.status === 'REVISAO_MANUAL' && temCodigosConcretos;
 
   if (codigosDivergem && (motorConfiante || motorSugestaoNaoConfirmada)) {
     const tratamentoSugerido = byPair.get(`${classTribSugeridoMotor}|${cstSugeridoMotor}`);
