@@ -33,15 +33,24 @@ import { classificarMercadoria } from '../goods-engine/classificarMercadoria.js'
 
 const TOLERANCIA_PADRAO = 0.02;
 
-// Mesma lista usada no frontend (app.js:ORIGENS_BAIXA_CONFIANCA) pra não
-// destacar a sugestão como garantida — "candidato a benefício" sem regra
-// específica mapeada (um "chute" por falta de dado, não uma classificação
-// com fundamento) não deveria por si só acusar o XML de divergência. Sem
-// isso, a nova comparação contra o motor (abaixo) geraria ruído de falsos
-// positivos em qualquer item cuja única "evidência" é a ausência de regra
-// melhor — justamente os casos em que o próprio motor pede confirmação
-// manual, não os que ele está confiante o bastante pra apontar erro.
-const ORIGENS_BAIXA_CONFIANCA_MOTOR = new Set(['regra_residual', 'regra_generica_sem_evidencia_suficiente', 'conflito_multiplos_candidatos']);
+// "regra_residual" = nenhuma regra específica do motor bateu no NCM (só o
+// fallback genérico de tributação integral) — não é uma sugestão de
+// verdade, não deveria por si só acusar o XML de divergência nem ressalva.
+// Mesma lista usada no frontend (app.js:ORIGENS_BAIXA_CONFIANCA).
+const ORIGENS_SEM_SUGESTAO_UTIL = new Set(['regra_residual']);
+
+// Essas duas origens SÃO uma sugestão concreta, com regra e fundamento
+// legal específicos (ex.: banana bate no Anexo XV, redução 100%) — só não
+// confirmada por termo de descrição (o motor fica em REVISAO_MANUAL em vez
+// de CANDIDATO_A_BENEFICIO). Não bastam pra cravar uma direção de erro
+// (BENEFICIO_NAO_APLICADO/APLICADO_INDEVIDAMENTE — isso exige confiança
+// maior), mas bastam pra não deixar o item passar como "coerente com a
+// tabela oficial" sem ressalva quando o código sugerido diverge do
+// declarado. Bug real corrigido aqui: a comparação abaixo só olhava pra
+// CANDIDATO_A_BENEFICIO/CONFIRMADO_AUTOMATICO — um item cujo motor ficou em
+// REVISAO_MANUAL (como a banana) nunca era comparado, mesmo tendo CST/
+// cClassTrib sugeridos concretos e divergentes do XML.
+const ORIGENS_SUGESTAO_NAO_CONFIRMADA = new Set(['regra_generica_sem_evidencia_suficiente', 'conflito_multiplos_candidatos']);
 
 function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
@@ -217,37 +226,53 @@ export function validarReformaItem(item, dataEmissaoDocumento, dataCorte = DATA_
   // ver comentário no topo do arquivo: a checagem de "tratamento" acima só
   // confere coerência INTERNA do código que o XML declarou (bate com a
   // tabela pra aquele par classTrib/CST), nunca se é o código CERTO pro
-  // produto. Só compara quando o motor tem uma sugestão concreta (CST/
-  // cClassTrib definidos) — REVISAO_MANUAL/PROVAVEL_TRIBUTACAO_INTEGRAL do
-  // motor não são sugestão confiável o bastante pra acusar divergência.
+  // produto.
   const classificacaoMotor = classificarMercadoria(item);
   const cstSugeridoMotor = numeroOuNull(classificacaoMotor.cstSugerido);
   const classTribSugeridoMotor = numeroOuNull(classificacaoMotor.cClassTribSugerido);
-  const motorTemSugestaoConcreta =
-    (classificacaoMotor.status === 'CANDIDATO_A_BENEFICIO' || classificacaoMotor.status === 'CONFIRMADO_AUTOMATICO') &&
-    cstSugeridoMotor !== null &&
-    classTribSugeridoMotor !== null &&
-    !(ORIGENS_BAIXA_CONFIANCA_MOTOR.has(classificacaoMotor.origem) || !classificacaoMotor.origem);
+  const temCodigosConcretos = cstSugeridoMotor !== null && classTribSugeridoMotor !== null;
+  const origemUtil = Boolean(classificacaoMotor.origem) && !ORIGENS_SEM_SUGESTAO_UTIL.has(classificacaoMotor.origem);
+  const codigosDivergem = temCodigosConcretos && (cst !== cstSugeridoMotor || classTrib !== classTribSugeridoMotor);
 
-  if (motorTemSugestaoConcreta && (cst !== cstSugeridoMotor || classTrib !== classTribSugeridoMotor)) {
+  // Nível 1: motor confiante (confirmou ou é candidato forte a benefício) —
+  // cravar a direção do erro quando os códigos divergem.
+  const motorConfiante =
+    (classificacaoMotor.status === 'CANDIDATO_A_BENEFICIO' || classificacaoMotor.status === 'CONFIRMADO_AUTOMATICO') && origemUtil;
+  // Nível 2: motor tem uma regra concreta com fundamento legal (ex.: banana
+  // no Anexo XV), só não confirmada por descrição — fica em REVISAO_MANUAL.
+  // Não é confiável o bastante pra cravar direção, mas é informação
+  // concreta o bastante pra não deixar o item passar como "coerente com a
+  // tabela" sem ressalva.
+  const motorSugestaoNaoConfirmada =
+    classificacaoMotor.status === 'REVISAO_MANUAL' && ORIGENS_SUGESTAO_NAO_CONFIRMADA.has(classificacaoMotor.origem);
+
+  if (codigosDivergem && (motorConfiante || motorSugestaoNaoConfirmada)) {
     const tratamentoSugerido = byPair.get(`${classTribSugeridoMotor}|${cstSugeridoMotor}`);
-    const possuiBeneficioSugerido =
-      Boolean(tratamentoSugerido && ((tratamentoSugerido.percReducaoIbs ?? 0) > 0 || (tratamentoSugerido.percReducaoCbs ?? 0) > 0)) ||
-      classificacaoMotor.status === 'CANDIDATO_A_BENEFICIO';
-    const possuiBeneficioDeclarado = Boolean(tratamento && ((tratamento.percReducaoIbs ?? 0) > 0 || (tratamento.percReducaoCbs ?? 0) > 0));
-
     const descricaoTratamentoDeclarado = tratamento ? ` (${tratamento.tratamento})` : '';
-    divergencias.push(
-      `Motor de Mercadorias aponta "${classificacaoMotor.tratamentoSugerido || tratamentoSugerido?.tratamento || 'tratamento diferente'}" — candidato a benefício a partir de NCM/descrição (CST ${cstSugeridoMotor}/cClassTrib ${classTribSugeridoMotor}) — mas o XML aplicou CST ${cst ?? '-'}/cClassTrib ${classTrib ?? '-'}${descricaoTratamentoDeclarado}.`
-    );
-    if (possuiBeneficioSugerido && !possuiBeneficioDeclarado) {
-      candidatosStatus.push('BENEFICIO_NAO_APLICADO');
-    } else if (!possuiBeneficioSugerido && possuiBeneficioDeclarado) {
-      candidatosStatus.push('BENEFICIO_APLICADO_INDEVIDAMENTE');
+
+    if (motorConfiante) {
+      const possuiBeneficioSugerido =
+        Boolean(tratamentoSugerido && ((tratamentoSugerido.percReducaoIbs ?? 0) > 0 || (tratamentoSugerido.percReducaoCbs ?? 0) > 0)) ||
+        classificacaoMotor.status === 'CANDIDATO_A_BENEFICIO';
+      const possuiBeneficioDeclarado = Boolean(tratamento && ((tratamento.percReducaoIbs ?? 0) > 0 || (tratamento.percReducaoCbs ?? 0) > 0));
+
+      divergencias.push(
+        `Motor de Mercadorias aponta "${classificacaoMotor.tratamentoSugerido || tratamentoSugerido?.tratamento || 'tratamento diferente'}" — candidato a benefício a partir de NCM/descrição (CST ${cstSugeridoMotor}/cClassTrib ${classTribSugeridoMotor}) — mas o XML aplicou CST ${cst ?? '-'}/cClassTrib ${classTrib ?? '-'}${descricaoTratamentoDeclarado}.`
+      );
+      if (possuiBeneficioSugerido && !possuiBeneficioDeclarado) {
+        candidatosStatus.push('BENEFICIO_NAO_APLICADO');
+      } else if (!possuiBeneficioSugerido && possuiBeneficioDeclarado) {
+        candidatosStatus.push('BENEFICIO_APLICADO_INDEVIDAMENTE');
+      } else {
+        // Os dois têm (ou não têm) benefício, só discordam em qual código —
+        // menos claro-cortado que os dois casos acima, pede olhar humano em
+        // vez de cravar uma direção específica de erro.
+        candidatosStatus.push('REVISAO_MANUAL');
+      }
     } else {
-      // Os dois têm (ou não têm) benefício, só discordam em qual código —
-      // menos claro-cortado que os dois casos acima, pede olhar humano em
-      // vez de cravar uma direção específica de erro.
+      divergencias.push(
+        `Motor de Mercadorias indica possível tratamento diferente — "${classificacaoMotor.tratamentoSugerido || tratamentoSugerido?.tratamento || 'tratamento diferente'}" (CST ${cstSugeridoMotor}/cClassTrib ${classTribSugeridoMotor}) — mas a sugestão não foi confirmada pela descrição do item; o XML aplicou CST ${cst ?? '-'}/cClassTrib ${classTrib ?? '-'}${descricaoTratamentoDeclarado}. Revisar antes de concluir que o XML está correto.`
+      );
       candidatosStatus.push('REVISAO_MANUAL');
     }
   }

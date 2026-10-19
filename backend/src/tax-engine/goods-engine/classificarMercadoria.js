@@ -84,6 +84,29 @@ function canonicalizarNcm(valor) {
   return apenasDigitos(valor);
 }
 
+// Alguns itens de legal_rows.json guardam o NCM direto como uma FAIXA de
+// posições em texto ("08.03 a 08.11", Anexo XV item 3 — frutas frescas),
+// não um código único — formato que a regex de ncmDireto (abaixo) não
+// reconhece, então a linha inteira ficava sem NCM carregado e nunca virava
+// candidato (bug real: banana, NCM 0803, nunca batia no Anexo XV, só no
+// Anexo VII genérico). Expande "X a Y" nos códigos inteiros do intervalo,
+// preservando a quantidade de dígitos do início (ex.: "08.03 a 08.11" →
+// ["0803", "0804", ..., "0811"]). Limite de 50 códigos é só uma salvaguarda
+// contra interpretar errado um texto que não seja de fato uma faixa curta.
+function expandirFaixaNcm(texto) {
+  const m = /^(\d{1,4}(?:\.\d{1,4})*)\s*a\s*(\d{1,4}(?:\.\d{1,4})*)$/i.exec(String(texto).trim());
+  if (!m) return null;
+  const inicio = apenasDigitos(m[1]);
+  const fim = apenasDigitos(m[2]);
+  if (inicio.length !== fim.length) return null;
+  const n1 = Number(inicio);
+  const n2 = Number(fim);
+  if (!Number.isFinite(n1) || !Number.isFinite(n2) || n2 < n1 || n2 - n1 > 50) return null;
+  const codigos = [];
+  for (let n = n1; n <= n2; n++) codigos.push(String(n).padStart(inicio.length, '0'));
+  return codigos;
+}
+
 // Extrai o prefixo/código com o zero à esquerda preservado a partir da
 // descrição textual da regra ("NCM começa com 0901" / "NCM = 96190000") —
 // texto não perde zero à esquerda como uma célula numérica de planilha
@@ -123,12 +146,17 @@ function obterIndices() {
     if (flagBruta === 'NÃO' || flagBruta.endsWith('| NÃO')) requerConfirmacaoDescricao = false;
     else if (flagBruta === 'SIM' || flagBruta.endsWith('| SIM')) requerConfirmacaoDescricao = true;
 
+    // ncmDireto fica sempre como array de códigos canônicos (dígitos puros,
+    // zero à esquerda preservado) — um único valor pro caso normal, vários
+    // pro caso de faixa de posições (ver expandirFaixaNcm acima).
     let ncmDireto = null;
     for (const idx of [5, 7, 4]) {
       const bruto = linha[idx];
       if (bruto === '' || bruto === undefined || bruto === null) continue;
       const str = String(bruto);
-      if (/^\d{1,4}(\.\d{1,4}){0,4}$/.test(str)) { ncmDireto = str; break; }
+      if (/^\d{1,4}(\.\d{1,4}){0,4}$/.test(str)) { ncmDireto = [canonicalizarNcm(str)]; break; }
+      const faixa = expandirFaixaNcm(str);
+      if (faixa) { ncmDireto = faixa; break; }
     }
 
     legalRowsPorAnexoItem.set(`${anexo}|${item}`, {
@@ -261,10 +289,9 @@ function buscarCandidatoNcmDireto(ncmCanonicoItem) {
   for (const registro of legalRowsPorAnexoItem.values()) {
     if (ANEXOS_COM_TERMOS.has(registro.anexo)) continue; // esses já passaram pelo caminho genérico
     if (!registro.ncmDireto) continue;
-    const ncmRegraCanonico = canonicalizarNcm(registro.ncmDireto);
-    if (!ncmRegraCanonico) continue;
-    const corresponde =
-      ncmRegraCanonico.length >= 8 ? ncmCanonicoItem === ncmRegraCanonico : ncmCanonicoItem.startsWith(ncmRegraCanonico);
+    const corresponde = registro.ncmDireto.some((ncmRegraCanonico) =>
+      ncmRegraCanonico.length >= 8 ? ncmCanonicoItem === ncmRegraCanonico : ncmCanonicoItem.startsWith(ncmRegraCanonico)
+    );
     if (corresponde) candidatos.push({ anexo: registro.anexo, item: registro.item });
   }
   return candidatos;
@@ -401,8 +428,27 @@ function classificarPorNcmEDescricaoGenerico(item, descNormalizada) {
     return montarResultado('REVISAO_MANUAL', { notas: ['NCM ausente ou inválida no XML — não é possível classificar.'] });
   }
 
+  // As duas fontes de candidato (genérico "com termos" — Anexo I/VII/VIII/
+  // Art.147 — e NCM direto — os demais anexos, sem dicionário de termos)
+  // precisam ser avaliadas JUNTAS antes de decidir, não uma como fallback
+  // sequencial da outra. Já existia o desempate certo pra quando dois
+  // anexos batem no mesmo NCM (resolverConflitoPorPercentual — "Anexo I
+  // vence sobre Anexo VII porque é mais específico E mais benéfico", ver
+  // comentário acima), mas como "NCM direto" só era consultado quando o
+  // caminho genérico ficava vazio, um NCM que batesse em exatamente 1
+  // candidato genérico (ex.: Anexo VII item 14, "frutas dos capítulos 7 e
+  // 8", redução 60%) nunca chegava a saber que também batia num anexo sem
+  // termos mais específico (ex.: Anexo XV item 3, frutas frescas 08.03 a
+  // 08.11, redução 100%) — o desempate nunca rodava entre os dois, porque
+  // um "ganhava" antes do outro ser sequer consultado. Confirmado em
+  // produção: banana (NCM 0803) saía como Anexo VII/60% quando deveria ser
+  // Anexo XV/100% — a própria regra do Anexo VII já lista "excluir Anexos
+  // I/XV" nas ressalvas, mas nada aplicava essa exclusão sem os dois
+  // concorrerem na mesma rodada de desempate.
   const candidatosComTermos = buscarCandidatosGenericos(ncmCanonicoItem);
-  const avaliados = candidatosComTermos.map((c) => avaliarCandidatoUnico(c, descNormalizada)).filter(Boolean);
+  const candidatosNcmDireto = buscarCandidatoNcmDireto(ncmCanonicoItem);
+  const avaliados = [...candidatosComTermos, ...candidatosNcmDireto].map((c) => avaliarCandidatoUnico(c, descNormalizada)).filter(Boolean);
+
   if (avaliados.length === 1) return avaliados[0];
   if (avaliados.length > 1) {
     const resolvido = resolverConflitoPorTratamentoIdentico(avaliados) || resolverConflitoPorPercentual(avaliados);
@@ -411,19 +457,6 @@ function classificarPorNcmEDescricaoGenerico(item, descNormalizada) {
     return montarResultado('REVISAO_MANUAL', {
       origem: 'conflito_multiplos_candidatos',
       notas: [`NCM corresponde a mais de um tratamento possível sem regra de precedência conhecida entre eles: ${modulos}.`],
-    });
-  }
-
-  const candidatosNcmDireto = buscarCandidatoNcmDireto(ncmCanonicoItem);
-  if (candidatosNcmDireto.length === 1) return avaliarCandidatoUnico(candidatosNcmDireto[0], descNormalizada);
-  if (candidatosNcmDireto.length > 1) {
-    const avaliadosDireto = candidatosNcmDireto.map((c) => avaliarCandidatoUnico(c, descNormalizada)).filter(Boolean);
-    const resolvidoDireto = resolverConflitoPorTratamentoIdentico(avaliadosDireto) || resolverConflitoPorPercentual(avaliadosDireto);
-    if (resolvidoDireto) return resolvidoDireto;
-    const modulos = candidatosNcmDireto.map((c) => `${c.anexo} item ${c.item}`).join('; ');
-    return montarResultado('REVISAO_MANUAL', {
-      origem: 'conflito_multiplos_candidatos',
-      notas: [`NCM corresponde a mais de um item cadastrado sem regra de precedência conhecida entre eles: ${modulos}.`],
     });
   }
 
