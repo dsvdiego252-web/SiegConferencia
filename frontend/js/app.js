@@ -40,6 +40,8 @@ const els = {
   summaryInconsistentesCard: document.getElementById('summaryInconsistentesCard'),
   summaryDivergenciaCalculo: document.getElementById('summaryDivergenciaCalculo'),
   summaryDivergenciaCalculoCard: document.getElementById('summaryDivergenciaCalculoCard'),
+  summaryBaseIcms: document.getElementById('summaryBaseIcms'),
+  summaryBaseIcmsCard: document.getElementById('summaryBaseIcmsCard'),
   valuesPanel: document.getElementById('valuesPanel'),
   valorEntrada: document.getElementById('valorEntrada'),
   valorSaida: document.getElementById('valorSaida'),
@@ -281,6 +283,18 @@ function renderResumo({ totalDocumentos, totalEntrada, totalSaida, totalInconsis
   els.summaryDivergenciaCalculoCard.classList.toggle('alerta-leve', totalDivergenciaCalculo > 0);
 }
 
+// Documento com divergência confirmada de base do ICMS maior que o valor do
+// item (estágio validarBaseIcms do motor de ICMS, motor 'icms_base').
+function temDivergenciaBaseIcms(doc) {
+  return (doc.conferenciaIcms?.itens || []).some((i) => (i.conferencia?.divergencias || []).some((d) => d.motor === 'icms_base'));
+}
+
+function renderResumoBaseIcms(documentos) {
+  const total = documentos.filter(temDivergenciaBaseIcms).length;
+  els.summaryBaseIcms.textContent = total;
+  els.summaryBaseIcmsCard.classList.toggle('alerta-leve', total > 0);
+}
+
 // Diferencia "não tem nota emitida nesse período" (normal) de "algo deu
 // errado" (que já teria caído no catch de atualizar() com uma mensagem de
 // erro) — sem isso, os dois casos pareciam idênticos: todos os cards
@@ -331,8 +345,11 @@ let paginaDocumentosAtual = 1;
 // o valor de situacaoReforma ('conforme'/'parcial'/'sem_adequacao').
 // filtroCalculoAtivo — true mostra só documentos com divergência do Motor
 // de Validação Matemática.
+// filtroBaseIcmsAtivo — true mostra só documentos com base do ICMS maior
+// que o valor do item.
 let filtroReformaAtivo = null;
 let filtroCalculoAtivo = false;
+let filtroBaseIcmsAtivo = false;
 
 function documentosFiltrados() {
   let lista = documentosCarregados;
@@ -341,6 +358,7 @@ function documentosFiltrados() {
   if (filtroReformaAtivo === 'qualquer') lista = lista.filter((d) => d.situacaoReforma !== null);
   else if (filtroReformaAtivo) lista = lista.filter((d) => d.situacaoReforma === filtroReformaAtivo);
   if (filtroCalculoAtivo) lista = lista.filter((d) => d.validacaoMatematica && d.validacaoMatematica.status !== 'CORRETO');
+  if (filtroBaseIcmsAtivo) lista = lista.filter(temDivergenciaBaseIcms);
   return lista;
 }
 
@@ -362,6 +380,7 @@ function atualizarCardsReformaAtivos() {
     card?.classList.toggle('card-filtro-ativo', filtroReformaAtivo === valor);
   }
   els.summaryDivergenciaCalculoCard.classList.toggle('card-filtro-ativo', filtroCalculoAtivo);
+  els.summaryBaseIcmsCard.classList.toggle('card-filtro-ativo', filtroBaseIcmsAtivo);
 
   if (filtroReformaAtivo) {
     els.filtroReformaIndicador.hidden = false;
@@ -369,6 +388,9 @@ function atualizarCardsReformaAtivos() {
   } else if (filtroCalculoAtivo) {
     els.filtroReformaIndicador.hidden = false;
     els.filtroReformaIndicadorTexto.textContent = 'Filtro ativo: documentos com divergência de cálculo —';
+  } else if (filtroBaseIcmsAtivo) {
+    els.filtroReformaIndicador.hidden = false;
+    els.filtroReformaIndicadorTexto.textContent = 'Filtro ativo: documentos com base do ICMS maior que o valor do item —';
   } else {
     els.filtroReformaIndicador.hidden = true;
   }
@@ -377,6 +399,7 @@ function atualizarCardsReformaAtivos() {
 function aplicarFiltroReforma(valor) {
   filtroReformaAtivo = filtroReformaAtivo === valor ? null : valor;
   filtroCalculoAtivo = false;
+  filtroBaseIcmsAtivo = false;
   els.situacaoFiltroSelect.value = 'todos';
   paginaDocumentosAtual = 1;
   atualizarCardsReformaAtivos();
@@ -386,6 +409,18 @@ function aplicarFiltroReforma(valor) {
 
 function aplicarFiltroCalculo() {
   filtroCalculoAtivo = !filtroCalculoAtivo;
+  filtroBaseIcmsAtivo = false;
+  filtroReformaAtivo = null;
+  els.situacaoFiltroSelect.value = 'todos';
+  paginaDocumentosAtual = 1;
+  atualizarCardsReformaAtivos();
+  renderPaginaDocumentos();
+  els.documentsPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function aplicarFiltroBaseIcms() {
+  filtroBaseIcmsAtivo = !filtroBaseIcmsAtivo;
+  filtroCalculoAtivo = false;
   filtroReformaAtivo = null;
   els.situacaoFiltroSelect.value = 'todos';
   paginaDocumentosAtual = 1;
@@ -397,6 +432,7 @@ function aplicarFiltroCalculo() {
 function limparFiltroReforma() {
   filtroReformaAtivo = null;
   filtroCalculoAtivo = false;
+  filtroBaseIcmsAtivo = false;
   paginaDocumentosAtual = 1;
   atualizarCardsReformaAtivos();
   renderPaginaDocumentos();
@@ -407,6 +443,7 @@ function renderDocumentos(documentos) {
   paginaDocumentosAtual = 1;
   filtroReformaAtivo = null;
   filtroCalculoAtivo = false;
+  filtroBaseIcmsAtivo = false;
   atualizarCardsReformaAtivos();
   els.documentsPanel.hidden = false;
   renderPaginaDocumentos();
@@ -2159,6 +2196,7 @@ async function atualizar(forcarAtualizacao = false) {
     renderTributos(painel.tax.meses);
     renderReforma(painel.reforma, painel.cliente);
     renderResumo(painel.xmls, totalFaltando);
+    renderResumoBaseIcms(painel.xmls.documentos || []);
     renderValores(painel.valores);
     renderEmptyState(painel.xmls.totalDocumentos, cnpj, tipo, painel.periodo.dataInicio, painel.periodo.dataFim);
 
@@ -2564,6 +2602,8 @@ async function init() {
     // filtros de card pra não combinar e sumir com a lista sem explicação.
     filtroReformaAtivo = null;
     filtroCalculoAtivo = false;
+    filtroBaseIcmsAtivo = false;
+  filtroBaseIcmsAtivo = false;
     atualizarCardsReformaAtivos();
     paginaDocumentosAtual = 1;
     renderPaginaDocumentos();
@@ -2573,6 +2613,7 @@ async function init() {
   els.reformaParciaisCard.addEventListener('click', () => aplicarFiltroReforma('parcial'));
   els.reformaSemAdequacaoCard.addEventListener('click', () => aplicarFiltroReforma('sem_adequacao'));
   els.summaryDivergenciaCalculoCard.addEventListener('click', aplicarFiltroCalculo);
+  els.summaryBaseIcmsCard.addEventListener('click', aplicarFiltroBaseIcms);
   els.summaryGapsCard.addEventListener('click', irParaQuebrasDeSequencia);
   els.btnLimparFiltroReforma.addEventListener('click', limparFiltroReforma);
   els.btnFecharModal.addEventListener('click', fecharModal);
