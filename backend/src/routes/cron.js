@@ -8,6 +8,8 @@ import { auditarDocumentosFiscais } from '../services/dataAudit.js';
 import { relatorioNcmSemRegra } from '../services/ncmCoverageReport.js';
 import { gerarPainelConsolidado, buscarDocumentosConsolidado } from '../services/painelConsolidado.js';
 import { auditarMotorTributario } from '../services/motorTributarioAudit.js';
+import { montarResumoDivergencias, montarEmail, enviarEmail, emailConfigurado } from '../services/emailDivergencias.js';
+import { supabase } from '../services/supabaseClient.js';
 import { gerarCadastroProdutos } from '../services/productCatalogService.js';
 import { resolverPeriodo } from '../services/dateUtils.js';
 import { processarUmPasso, ORCAMENTO_MS as ORCAMENTO_MS_PAINEL } from '../services/painelSearchService.js';
@@ -50,23 +52,39 @@ function diaOffset(offsetDias) {
   return data.toISOString().slice(0, 10);
 }
 
-// Ontem e anteontem: a janela que a sincronização noturna mantém sempre em
-// dia, até cada um desses dias passar da janela de estabilidade (ver
-// documentCache.js) e virar cache permanente sozinho.
+// Ontem, anteontem e hoje: a janela que a sincronização automática mantém
+// sempre em dia, até cada dia passar da janela de estabilidade (ver
+// documentCache.js) e virar cache permanente sozinho. Ontem fica em
+// primeiro porque é ele que identifica a rodada (data_alvo) — a rodada
+// recomeça quando o dia vira. Hoje nunca conta como cacheado, então é
+// baixado de novo a cada volta do rodízio — é o que faz notas do dia
+// aparecerem ao longo do dia, sem esperar a noite.
 function diasAlvo() {
-  return [diaOffset(1), diaOffset(2)];
+  return [diaOffset(1), diaOffset(2), diaOffset(0)];
 }
 
-// A SIEG é compartilhada por todos os clientes (mesma API Key, mesmo limite
-// de 2 requisições/minuto) — rodar a sincronização noturna o dia inteiro
-// competiria pela mesma cota das buscas ao vivo de quem está usando o
-// painel. Por isso ela só avança fora do horário comercial (22h–6h,
-// horário de Brasília, fixo — o Brasil não observa mais horário de verão
-// desde 2019); fora dessa janela, ela simplesmente pausa e retoma na
-// próxima noite de onde parou.
-function dentroDaJanelaNoturna() {
-  const horaBRT = (new Date().getUTCHours() + 21) % 24; // UTC-3, sem horário de verão
-  return horaBRT >= 22 || horaBRT < 6;
+// A sincronização roda 24 horas por dia. A SIEG é compartilhada por todos
+// (mesma API Key, limite de 2 requisições/minuto, controlado de forma
+// global via sieg_rate_limit) — então, quando alguém está com uma busca do
+// painel em andamento, a sincronização automática cede a vez: não encadeia
+// a próxima execução e volta no próximo disparo do Cron (de hora em hora),
+// em vez de dividir a cota e deixar a busca de quem está na tela mais lenta.
+const BUSCA_PAINEL_ATIVA_MS = 3 * 60 * 1000;
+
+async function buscaDoPainelEmAndamento() {
+  try {
+    const limite = new Date(Date.now() - BUSCA_PAINEL_ATIVA_MS).toISOString();
+    const { count, error } = await supabase
+      .from('painel_cache')
+      .select('cnpj', { count: 'exact', head: true })
+      .eq('status', 'buscando')
+      .gte('atualizado_em', limite);
+    if (error) throw error;
+    return (count || 0) > 0;
+  } catch (err) {
+    console.error('Falha ao verificar busca do painel em andamento:', err.message);
+    return false;
+  }
 }
 
 // Com 40+ clientes x 2 dias, uma única janela noturna (~8h) não dá conta de
@@ -237,8 +255,8 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
       .catch((err) => console.error('Falha ao rodar auditoria de dados pós sincronização noturna:', err.message));
   }
 
-  const aindaDentroDaJanela = dentroDaJanelaNoturna();
-  if (!concluiu && aindaDentroDaJanela) {
+  const cedendoParaPainel = !concluiu && (await buscaDoPainelEmAndamento());
+  if (!concluiu && !cedendoParaPainel) {
     // Continua sozinha: chama a si mesma pra processar o restante, sem
     // esperar o próximo disparo do Cron (que na Vercel só roda 1x/dia no
     // plano Hobby — não daria conta de mais de cem clientes numa execução
@@ -270,11 +288,33 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
   }
 
   res.json({
-    status: concluiu ? 'concluido' : aindaDentroDaJanela ? 'continuando' : 'pausado_fora_da_janela',
+    status: concluiu ? 'concluido' : cedendoParaPainel ? 'pausado_busca_do_painel_em_andamento' : 'continuando',
     processadosNestaChamada: processados,
     visitados,
     totalUnidades,
   });
+});
+
+// Resumo diário de divergências por e-mail (Cron da Vercel, de manhã — ver
+// vercel.json). ?enviar=0 só devolve o resumo em JSON, sem enviar (pra
+// conferir antes). Acesso: Cron (CRON_SECRET) ou sessão de login, ambos já
+// checados por exigirSessao em app.js.
+cronRouter.get('/email-divergencias', async (req, res) => {
+  try {
+    const resumo = await montarResumoDivergencias();
+    if (resumo.status !== 'ok') return res.json(resumo);
+    const email = montarEmail(resumo);
+    if (req.query.enviar === '0') return res.json({ ...resumo, email: { assunto: email.assunto, texto: email.texto } });
+    if (!emailConfigurado()) {
+      return res.json({ status: 'nao_enviado', motivo: 'Defina RESEND_API_KEY e EMAIL_DIVERGENCIAS nas variáveis de ambiente da Vercel.', email: { assunto: email.assunto } });
+    }
+    const envio = await enviarEmail(email);
+    console.log(`E-mail de divergências enviado (${envio.id}) para ${envio.destinatarios.join(', ')}: ${email.assunto}`);
+    res.json({ status: 'enviado', assunto: email.assunto, empresas: resumo.empresas.length, documentosAnalisados: resumo.documentosAnalisados });
+  } catch (err) {
+    console.error('Falha no e-mail de divergências:', err.message);
+    res.status(500).json({ status: 'erro', erro: err.message });
+  }
 });
 
 // Sob demanda (botão "Auditoria de dados" no painel, autenticado pela
