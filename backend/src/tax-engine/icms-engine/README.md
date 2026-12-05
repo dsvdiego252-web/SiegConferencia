@@ -20,12 +20,15 @@ por trás.
     (monofásico/pauta) e 4.3.13 (alíquota zero), por NCM e vigência.
   - `validarAliquotaIcms.js` — alíquota de ICMS esperada (RICMS/SP arts. 52-56C: 18% interna,
     exceções por NCM dos arts. 54-A/55-A, 7%/12% interestadual por região).
+  - `validarBaseIcms.js` — base de cálculo do ICMS (vBC) não pode passar do valor do item
+    (vProd + frete + seguro + outras despesas − desconto + IPI; LC 87/96 art. 13 §1º).
+    Documentos cacheados antes do parser v3 (sem esses acréscimos) só vão a revisão manual.
   - `validarCbenef.js` — compatibilidade cBenef × CST (Tabela CST x cBenef oficial de SP,
     313 regras).
   - `verificarSt.js` — ICMS-ST (CAT 68/2019 + MVA/IVA por segmento) — ver limitação abaixo.
   - `verificarBeneficiosAnexos.js` — Anexos I (isenções) e II (reduções) do RICMS/SP — ver
     limitação abaixo.
-- `conferirIcms.js` — orquestrador: roda os 7 estágios em sequência sobre cada item e
+- `conferirIcms.js` — orquestrador: roda os 8 estágios em sequência sobre cada item e
   combina o resultado num veredito só (`conferirIcmsItem`/`conferirIcmsDocumento`).
 
 ## Limitações conhecidas (documentadas, não escondidas)

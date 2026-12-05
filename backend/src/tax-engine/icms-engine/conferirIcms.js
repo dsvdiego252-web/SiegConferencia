@@ -1,6 +1,6 @@
 // Motor de conferência de ICMS/CFOP/CST/PIS-COFINS/cBenef — pipeline
 // sequencial (ordem definida junto com o usuário: NCM/TIPI → CFOP →
-// PIS/COFINS → alíquota de ICMS → cBenef×CST → ICMS-ST → benefícios dos
+// PIS/COFINS → alíquota de ICMS → base do ICMS × valor do item → cBenef×CST → ICMS-ST → benefícios dos
 // Anexos I/II), cada estágio isolado em pipeline/*.js e protegido contra
 // exceção (um estágio quebrando não pode derrubar os outros). Mesmo
 // princípio de todo o motor tributário deste projeto: "primeiro descobrir
@@ -12,6 +12,7 @@ import { validarNcmItem } from './pipeline/validarNcm.js';
 import { validarCfopItem } from './pipeline/validarCfop.js';
 import { validarPisCofinsItem } from './pipeline/validarPisCofins.js';
 import { validarAliquotaIcmsItem } from './pipeline/validarAliquotaIcms.js';
+import { validarBaseIcmsItem } from './pipeline/validarBaseIcms.js';
 import { validarCbenefItem } from './pipeline/validarCbenef.js';
 import { verificarStItem } from './pipeline/verificarSt.js';
 import { verificarBeneficiosAnexosItem } from './pipeline/verificarBeneficiosAnexos.js';
@@ -65,6 +66,7 @@ const ESTAGIOS = [
   { nome: 'cfop', motor: 'cfop', fn: (item, contexto) => validarCfopItem(item, contexto) },
   { nome: 'pisCofins', motor: 'pis_cofins', fn: (item, contexto) => validarPisCofinsItem(item, contexto) },
   { nome: 'aliquotaIcms', motor: 'icms_aliquota', fn: (item, contexto) => validarAliquotaIcmsItem(item, contexto) },
+  { nome: 'baseIcms', motor: 'icms_base', fn: (item, contexto) => validarBaseIcmsItem(item, contexto) },
   { nome: 'cbenef', motor: 'icms_cbenef', fn: (item, contexto) => validarCbenefItem(item, contexto) },
   { nome: 'icmsSt', motor: 'icms_st', fn: (item, contexto) => verificarStItem(item, contexto) },
   { nome: 'beneficiosAnexos', motor: 'icms_anexos', fn: (item, contexto) => verificarBeneficiosAnexosItem(item, contexto) },
