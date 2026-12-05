@@ -10,7 +10,9 @@ import { XMLParser } from 'fast-xml-parser';
 // confirmar divergência) de "campo não capturado por um parser antigo"
 // (nunca confirma, só REVISAO_MANUAL) — ver validarCbenef.js pro primeiro
 // caso real encontrado (cBenef null em cache anterior a essa extração).
-export const VERSAO_PARSER = 2;
+// v3: frete/seguro/desconto/outras despesas e IPI por item (conferência da
+// base de cálculo do ICMS contra o valor do item — validarBaseIcms.js).
+export const VERSAO_PARSER = 3;
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -237,6 +239,14 @@ export function parseNfeXml(xmlString) {
       quantidade: toNumber(prod.qCom),
       valorUnitario: toNumber(prod.vUnCom),
       valorProduto: toNumber(prod.vProd),
+      // Acréscimos/descontos do item que compõem a base de cálculo do ICMS
+      // (LC 87/96, art. 13, §1º) — usados pra conferir se a base informada
+      // não passa do valor do item (pipeline/validarBaseIcms.js).
+      valorFrete: toNumber(prod.vFrete),
+      valorSeguro: toNumber(prod.vSeg),
+      valorDesconto: toNumber(prod.vDesc),
+      valorOutrasDespesas: toNumber(prod.vOutro),
+      valorIpi: toNumber(imposto.IPI?.IPITrib?.vIPI),
       icms: {
         // CST (Regime Normal) tem 2 dígitos, CSOSN (Simples Nacional) tem
         // 3 — normaliza cada um no tamanho certo antes do fallback ??, pra

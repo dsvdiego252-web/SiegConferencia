@@ -747,7 +747,7 @@ function construirAbaItens(doc) {
 // específico, senão a frase completa) e uma linha de base legal ao final
 // juntando as fontes citadas, sem repetir a mesma referência várias vezes.
 const TITULO_GRUPO_DIVERGENCIA = { icms: 'Inconsistência Fiscal — ICMS/CFOP', pis_cofins: 'Inconsistência Fiscal — PIS/COFINS', servico: 'Inconsistência Fiscal — NFS-e/NBS' };
-const MOTOR_PARA_GRUPO = { ncm: 'icms', cfop: 'icms', icms_aliquota: 'icms', icms_cbenef: 'icms', icms_st: 'icms', icms_anexos: 'icms', pis_cofins: 'pis_cofins', nbs: 'servico' };
+const MOTOR_PARA_GRUPO = { ncm: 'icms', cfop: 'icms', icms_aliquota: 'icms', icms_base: 'icms', icms_cbenef: 'icms', icms_st: 'icms', icms_anexos: 'icms', pis_cofins: 'pis_cofins', nbs: 'servico' };
 
 function construirFichasInconsistenciaFiscal(divergenciasIcms) {
   if (!divergenciasIcms.length) return '';
