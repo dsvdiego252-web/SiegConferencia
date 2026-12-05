@@ -326,26 +326,28 @@ que já teria cache). Isso cobre o caso mais comum na prática (reconsultar um
 mês já fechado, ou um período que a sincronização noturna já deixou pronto)
 sem a complexidade de calcular "buracos" dentro de um período misto.
 
-### Sincronização noturna (`GET /api/cron/sincronizar-noturno`)
+### Sincronização automática, 24h (`GET /api/cron/sincronizar-noturno`)
 
-Endpoint agendado por Cron Job da Vercel (`vercel.json`, todo dia às 22h de
-Brasília) que mantém "ontem" e "anteontem" pré-buscados pra todos os
-clientes cadastrados, sem ninguém precisar esperar ao vivo — é o que faz o
+Endpoint agendado por Cron Job da Vercel (`vercel.json`, um disparo por hora,
+o dia todo — o nome "noturno" ficou do tempo em que só rodava à noite) que
+mantém "ontem", "anteontem" e "hoje" pré-buscados pra todos os clientes
+cadastrados, sem ninguém precisar esperar ao vivo. "Hoje" nunca conta como
+cacheado, então é baixado de novo a cada volta do rodízio — é o que faz o
 cache provisório da seção acima valer a pena logo no dia seguinte a uma
 busca, mesmo sem ninguém ter consultado aquele cliente antes.
 
 Restrições reais que moldam como isso funciona:
 
 - **A cota da SIEG (2 req/min) é compartilhada** entre a sincronização
-  noturna e qualquer busca ao vivo de alguém usando o painel. Por isso ela
-  só roda **fora do horário comercial** (22h–6h, horário de Brasília fixo —
-  o Brasil não observa mais horário de verão): fora dessa janela, ela pausa
-  sozinha e retoma na próxima noite de onde parou.
+  automática e qualquer busca ao vivo de alguém usando o painel. Por isso,
+  quando há uma busca do painel em andamento (`painel_cache` com status
+  `buscando` atualizado nos últimos 3 minutos), a sincronização cede a vez:
+  não encadeia a próxima execução e retoma no próximo disparo do Cron.
 - **O plano Hobby da Vercel só permite Cron Jobs uma vez por dia**, e cada
   execução tem no máximo 60s — não dá pra processar todos os clientes numa
   chamada só. Por isso o endpoint **encadeia a si mesmo** (chama a própria
-  URL de novo ao terminar seu pedaço de trabalho) até esgotar a janela
-  noturna ou terminar todo mundo, retomando de onde parou a cada chamada
+  URL de novo ao terminar seu pedaço de trabalho) até terminar todo mundo
+  (ou ceder a vez a uma busca do painel), retomando de onde parou a cada chamada
   (estado salvo em `sync_noturno_estado`).
 - **Nem toda noite necessariamente dá tempo de passar por todos os
   clientes** (depende de quantos têm volume alto, como qualquer busca ao
@@ -359,6 +361,28 @@ Restrições reais que moldam como isso funciona:
 Sem `SUPABASE_URL`/`SUPABASE_SECRET_KEY`/`CRON_SECRET` configurados, o
 endpoint responde `{"status":"ignorado"}` (ou fica inacessível, sem
 `CRON_SECRET`) e não faz nada — nunca falha nem afeta o resto do sistema.
+
+### E-mail diário de divergências (`GET /api/cron/email-divergencias`)
+
+Cron da Vercel todo dia às 10h UTC (7h de Brasília; no plano Hobby, em algum
+momento dentro dessa hora). Confere os documentos gravados/atualizados no
+cache nas últimas 24h (emitidos antes de hoje) com os mesmos motores do
+painel e manda um e-mail com cada empresa, tipo de divergência e dia —
+ex.: "CASA DE CARNE BARCELLOS: foi encontrada divergência de base de cálculo
+do ICMS maior que o valor do item no dia 11/11/2026 (1 nota: NFCe 53257)".
+Só divergência confirmada (sem arredondamento de centavo nem revisão manual).
+
+Envio pelo [Resend](https://resend.com). Variáveis de ambiente:
+
+- `RESEND_API_KEY` — chave da API do Resend.
+- `EMAIL_DIVERGENCIAS` — destinatário(s), separados por vírgula. Sem domínio
+  próprio verificado no Resend, só o e-mail da própria conta Resend recebe.
+- `EMAIL_REMETENTE` (opcional) — remetente com domínio verificado no Resend
+  (padrão: `Conferência Fiscal <onboarding@resend.dev>`).
+
+`?enviar=0` devolve o resumo em JSON sem enviar nada (dá pra abrir logado no
+painel: `/api/cron/email-divergencias?enviar=0`). Sem as variáveis do Resend,
+o endpoint responde `{"status":"nao_enviado"}` e não falha.
 
 ## Motor tributário (`backend/src/tax-engine/`)
 
