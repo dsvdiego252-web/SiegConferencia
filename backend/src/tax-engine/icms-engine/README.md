@@ -22,7 +22,8 @@ por trás.
     exceções por NCM dos arts. 54-A/55-A, 7%/12% interestadual por região).
   - `validarBaseIcms.js` — base de cálculo do ICMS (vBC) não pode passar do valor do item
     (vProd + frete + seguro + outras despesas − desconto + IPI; LC 87/96 art. 13 §1º).
-    Documentos cacheados antes do parser v3 (sem esses acréscimos) só vão a revisão manual.
+    Documentos cacheados antes do parser v3 (sem esses valores por item): divergência quando a
+    soma das bases passa do valor total da nota (desconto não abatido); fora isso, revisão manual.
   - `validarCbenef.js` — compatibilidade cBenef × CST (Tabela CST x cBenef oficial de SP,
     313 regras).
   - `verificarSt.js` — ICMS-ST (CAT 68/2019 + MVA/IVA por segmento) — ver limitação abaixo.

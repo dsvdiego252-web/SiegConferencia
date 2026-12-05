@@ -16,6 +16,7 @@ import { validarBaseIcmsItem } from './pipeline/validarBaseIcms.js';
 import { validarCbenefItem } from './pipeline/validarCbenef.js';
 import { verificarStItem } from './pipeline/verificarSt.js';
 import { verificarBeneficiosAnexosItem } from './pipeline/verificarBeneficiosAnexos.js';
+import { resumoBaseIcmsDocumento } from './pipeline/validarBaseIcms.js';
 
 function comProtecao(rotulo, fn) {
   try {
@@ -58,6 +59,9 @@ export function contextoIcmsDocumento(doc, operacao, regimeTributario, atividade
     // null/ausente = documento cacheado antes de existir extração de cBenef
     // (ou outro campo futuro) com confiança — ver xmlParser.js VERSAO_PARSER.
     versaoParser: doc.versaoParser ?? null,
+    // Totais da nota usados pela conferência de base do ICMS em documentos
+    // cacheados sem desconto/acréscimos por item (ver validarBaseIcms.js).
+    baseIcmsDocumento: resumoBaseIcmsDocumento(doc),
   };
 }
 
