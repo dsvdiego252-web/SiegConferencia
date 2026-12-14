@@ -321,6 +321,9 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
     if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) {
       headers['x-vercel-protection-bypass'] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
     }
+    // A Vercel corta a corrente com HTTP 508 (loop detectado) depois de umas 5
+    // execuções encadeadas; por isso o vercel.json dispara a busca 4x por hora,
+    // e cada disparo retoma de onde a corrente anterior parou.
     // Dispara a próxima execução sem esperar ela terminar: só espera 20s para
     // ver se ela foi aceita. Uma recusa rápida (401, 403, 5xx) fica no log;
     // passado esse tempo a próxima já está rodando sozinha.
