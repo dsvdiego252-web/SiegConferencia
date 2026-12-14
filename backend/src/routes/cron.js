@@ -17,10 +17,10 @@ import { cacheDisponivel as painelCacheDisponivel, lerCache, marcarProcessamento
 
 export const cronRouter = Router();
 
-// Mesma margem de segurança usada em painel.js — reserva tempo pra montar a
-// resposta e (se precisar) disparar a próxima chamada encadeada antes do
-// teto de execução da função (60s no plano Hobby da Vercel).
-const ORCAMENTO_MS = 45_000;
+// A função roda com maxDuration de 300s (vercel.json, Fluid Compute). Cada
+// execução da busca automática trabalha até 240s e deixa 60s de folga para
+// terminar a página em andamento, gravar no banco e salvar o progresso.
+const ORCAMENTO_MS = 240_000;
 
 // Salvaguarda contra um loop indefinido (ex.: bug que impede o progresso de
 // avançar) — nesse número de execuções encadeadas a rodada é abortada e
@@ -44,7 +44,7 @@ const MAX_INVOCACOES_ENCADEADAS = 300;
 // mede contra a última atualização de verdade (atualizado_em), que uma
 // rodada saudável refresca a cada invocação — só uma rodada REALMENTE
 // parada (sem nenhum progresso) por esse tempo é considerada abandonada.
-const TRAVA_ABANDONADA_MS = 15 * 60 * 1000;
+const TRAVA_ABANDONADA_MS = 6 * 60 * 1000;
 
 function diaOffset(offsetDias) {
   const data = new Date();
@@ -159,7 +159,21 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
   const rodadaAntigaAbandonada =
     estado?.status === 'rodando' && estado.atualizado_em && Date.now() - new Date(estado.atualizado_em).getTime() > TRAVA_ABANDONADA_MS;
 
-  const precisaComecarDeNovo = !estado || estado.status !== 'rodando' || estado.data_alvo !== dias[0] || rodadaAntigaAbandonada;
+  // Uma rodada abandonada (a corrente de execuções quebrou no meio) é RETOMADA
+  // de onde parou, e não recomeçada: antes, cada disparo do agendamento voltava
+  // para o mesmo cliente e a busca nunca saía do lugar.
+  const precisaComecarDeNovo = !estado || estado.status !== 'rodando' || estado.data_alvo !== dias[0];
+
+  // Disparo do agendamento enquanto a corrente ainda está viva: não roda em
+  // paralelo com ela (as duas pegariam o mesmo cliente ao mesmo tempo).
+  const encadeada = req.headers['x-sync-encadeado'] === '1';
+  if (!encadeada && !precisaComecarDeNovo && !rodadaAntigaAbandonada) {
+    return res.json({ status: 'ja_em_andamento', visitados: estado.visitados, totalUnidades });
+  }
+  if (!precisaComecarDeNovo && rodadaAntigaAbandonada) {
+    console.error(`Sincronização: retomando rodada interrompida (execução ${estado.invocacoes}, ${estado.visitados} de ${totalUnidades} unidades).`);
+    estado = { ...estado, invocacoes: 0 };
+  }
 
   if (precisaComecarDeNovo) {
     estado = {
@@ -303,13 +317,22 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
     // liberar esse tipo de chamada automatizada.
     const proximaUrl = `${req.protocol}://${req.get('host')}${req.baseUrl}${req.path}`;
     const headers = process.env.CRON_SECRET ? { Authorization: `Bearer ${process.env.CRON_SECRET}` } : {};
+    headers['x-sync-encadeado'] = '1';
     if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) {
       headers['x-vercel-protection-bypass'] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
     }
+    // Dispara a próxima execução sem esperar ela terminar: só espera 20s para
+    // ver se ela foi aceita. Uma recusa rápida (401, 403, 5xx) fica no log;
+    // passado esse tempo a próxima já está rodando sozinha.
     waitUntil(
-      fetch(proximaUrl, { headers }).catch((err) => {
-        console.error('Falha ao encadear a próxima execução da sincronização noturna:', err.message);
-      })
+      fetch(proximaUrl, { headers, signal: AbortSignal.timeout(20_000) })
+        .then((resposta) => {
+          if (!resposta.ok) console.error(`Encadeamento da sincronização recusado: HTTP ${resposta.status}`);
+        })
+        .catch((err) => {
+          if (err.name === 'TimeoutError' || err.name === 'AbortError') return;
+          console.error('Falha ao encadear a próxima execução da sincronização noturna:', err.message);
+        })
     );
   }
 

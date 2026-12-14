@@ -216,7 +216,7 @@ async function chamarApiV1(caminho, body, aguardarSlot, prazoFinal) {
   }
 
   try {
-    return await fetch(`${config.sieg.baseUrl}${caminho}`, {
+    const response = await fetch(`${config.sieg.baseUrl}${caminho}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -226,6 +226,13 @@ async function chamarApiV1(caminho, body, aguardarSlot, prazoFinal) {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+    // O prazo continua valendo enquanto o corpo é lido: um ZIP grande ou uma
+    // SIEG lenta não pode segurar a função até o corte duro da Vercel. Quem lê
+    // o corpo chama liberarPrazo() ao terminar.
+    const timerDoCorpo = timeoutId;
+    timeoutId = undefined;
+    response.liberarPrazo = () => timerDoCorpo && clearTimeout(timerDoCorpo);
+    return response;
   } catch (err) {
     if (err.name === 'AbortError') throw new PrazoExcedidoError();
     // Falha de rede na própria chamada (não uma resposta de erro da SIEG) —
@@ -283,16 +290,27 @@ async function fetchPage({ xmlType, dataEmissaoInicio, dataEmissaoFim, cnpjEmit,
   const response = await chamarApiV1('/api/v1/baixar-xmls', body, aguardarSlotDownloadPersistente, prazoFinal);
 
   if (response.status === 404) {
+    response.liberarPrazo?.();
     return []; // "Nenhum arquivo XML localizado" — fim dos resultados para esse filtro.
   }
   if (!response.ok) {
     const texto = await response.text().catch(() => '');
+    response.liberarPrazo?.();
     const erro = new Error(`SIEG baixar-xmls respondeu ${response.status}: ${texto || response.statusText}`);
     erro.transitorio = STATUS_TRANSITORIOS.includes(response.status);
     throw erro;
   }
 
-  const buffer = Buffer.from(await response.arrayBuffer());
+  let buffer;
+  try {
+    buffer = Buffer.from(await response.arrayBuffer());
+  } catch (err) {
+    if (err.name === 'AbortError') throw new PrazoExcedidoError();
+    err.transitorio = true;
+    throw err;
+  } finally {
+    response.liberarPrazo?.();
+  }
   const zip = new AdmZip(buffer);
   return zip
     .getEntries()
