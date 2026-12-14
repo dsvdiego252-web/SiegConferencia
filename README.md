@@ -380,6 +380,14 @@ Envio pelo [Resend](https://resend.com). Variáveis de ambiente:
 - `EMAIL_REMETENTE` (opcional) — remetente com domínio verificado no Resend
   (padrão: `Conferência Fiscal <onboarding@resend.dev>`).
 
+**Alerta de falha na busca:** a sincronização registra cada busca na SIEG
+(colunas `ultimo_sucesso_em`, `ultima_falha`, `falhas_consecutivas` e
+`alerta_enviado_em` em `sync_noturno_estado`). Com 5 falhas seguidas sem
+nenhum sucesso no meio, manda na hora um e-mail de alerta com o erro e o que
+fazer (ex.: API Key da SIEG expirada); quando uma busca volta a dar certo,
+manda um e-mail avisando que normalizou. Enquanto o problema durar (ou se
+nenhuma busca der certo há 6 horas), o e-mail diário traz um aviso no topo.
+
 `?enviar=0` devolve o resumo em JSON sem enviar nada (dá pra abrir logado no
 painel: `/api/cron/email-divergencias?enviar=0`). Sem as variáveis do Resend,
 o endpoint responde `{"status":"nao_enviado"}` e não falha.
