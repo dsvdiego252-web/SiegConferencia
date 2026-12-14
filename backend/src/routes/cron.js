@@ -3,12 +3,12 @@ import { waitUntil } from '@vercel/functions';
 import { listarClientes } from '../services/clientsStore.js';
 import { listarCombos, chaveCombo, buscarCombo, mesclarDocumentos } from '../services/documentsService.js';
 import { registrarSincronizacao, cacheDocumentosDisponivel } from '../services/documentCache.js';
-import { obterEstado, salvarEstado, estadoDisponivel } from '../services/syncNoturnoEstado.js';
+import { obterEstado, salvarEstado, estadoDisponivel, registrarSucessoBusca, registrarFalhaBusca, marcarAlertaEnviado, FALHAS_PARA_ALERTA } from '../services/syncNoturnoEstado.js';
 import { auditarDocumentosFiscais } from '../services/dataAudit.js';
 import { relatorioNcmSemRegra } from '../services/ncmCoverageReport.js';
 import { gerarPainelConsolidado, buscarDocumentosConsolidado } from '../services/painelConsolidado.js';
 import { auditarMotorTributario } from '../services/motorTributarioAudit.js';
-import { montarResumoDivergencias, montarEmail, enviarEmail, emailConfigurado } from '../services/emailDivergencias.js';
+import { montarResumoDivergencias, montarEmail, enviarEmail, emailConfigurado, montarEmailAlertaBusca, montarEmailBuscaNormalizada } from '../services/emailDivergencias.js';
 import { supabase } from '../services/supabaseClient.js';
 import { gerarCadastroProdutos } from '../services/productCatalogService.js';
 import { resolverPeriodo } from '../services/dateUtils.js';
@@ -107,6 +107,30 @@ function calcularOffsetInicial(cursorGlobal, totalUnidades) {
   return cursorGlobal % totalUnidades;
 }
 
+// Registra o resultado de uma busca na SIEG e manda e-mail de alerta (na
+// hora em que a busca passa a falhar seguidamente) ou de normalização
+// (quando volta a funcionar depois de um alerta). Nunca derruba a
+// sincronização — falha aqui só vai pro log.
+async function acompanharSaudeBusca(erro) {
+  try {
+    if (!erro) {
+      const anterior = await registrarSucessoBusca();
+      if (anterior.alerta_enviado_em && emailConfigurado()) {
+        await enviarEmail(montarEmailBuscaNormalizada(anterior));
+      }
+      return;
+    }
+    const saude = await registrarFalhaBusca(erro.message);
+    if (saude.falhas_consecutivas >= FALHAS_PARA_ALERTA && !saude.alerta_enviado_em && emailConfigurado()) {
+      await enviarEmail(montarEmailAlertaBusca(saude));
+      await marcarAlertaEnviado();
+      console.error(`Alerta de busca automática enviado por e-mail: ${erro.message}`);
+    }
+  } catch (err) {
+    console.error('Falha ao acompanhar a saúde da busca automática:', err.message);
+  }
+}
+
 cronRouter.get('/sincronizar-noturno', async (req, res) => {
   if (process.env.CRON_SECRET) {
     const auth = req.headers.authorization || '';
@@ -193,6 +217,7 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
           prazoFinal,
         });
         const docsAtualizados = mesclarDocumentos(docsJaDoCombo, resultado.docs);
+        if (!resultado.doCache) await acompanharSaudeBusca(null);
         if (!resultado.completo) {
           comboParcial = { chave, proximoSkip: resultado.proximoSkip, docs: docsAtualizados };
           break;
@@ -207,6 +232,7 @@ cronRouter.get('/sincronizar-noturno', async (req, res) => {
         // outros — só loga e segue pro próximo (desiste desse combo por
         // agora, tenta de novo quando esse cliente+dia voltar na rotação).
         console.error(`Sincronização noturna: falha em ${cliente.cnpj} ${chave} ${dia}: ${err.message}`);
+        await acompanharSaudeBusca(err);
         combosConcluidos.add(chave);
         comboParcial = null;
       }
